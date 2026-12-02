@@ -69,6 +69,7 @@ fun VoidApp() {
     var learningId by remember { mutableStateOf("") }
     var learningPassword by remember { mutableStateOf("") }
     var learningResult by remember { mutableStateOf("") }
+    var learningCourses by remember { mutableStateOf("[]") }
 
     LaunchedEffect(token) {
         if (token.isNotBlank()) {
@@ -164,13 +165,32 @@ fun VoidApp() {
                         OutlinedTextField(learningPassword, { learningPassword = it }, label = { Text("كلمة مرور المنصة") }, modifier = Modifier.fillMaxWidth(), visualTransformation = PasswordVisualTransformation(), singleLine = true)
                         Button(onClick = {
                             if (token.isBlank()) status = "سجّل الدخول إلى VOID أولاً."
-                            else Api.post("learning/link", token, JSONObject().put("student_id", learningId).put("password", learningPassword)) {
-                                learningResult = prettyMessage(it)
+                            else Api.post("learning/link", token, JSONObject().put("student_id", learningId).put("password", learningPassword)) { raw ->
+                                try {
+                                    val result = JSONObject(raw)
+                                    learningResult = result.optString("message", prettyMessage(raw))
+                                    learningCourses = result.optJSONArray("courses")?.toString() ?: "[]"
+                                } catch (_: Exception) {
+                                    learningResult = prettyMessage(raw)
+                                }
                                 learningPassword = ""
                             }
                         }, modifier = Modifier.fillMaxWidth()) { Text("ربط الحساب") }
-                        Button(onClick = { Api.get("learning/courses", token) { learningResult = it } }, modifier = Modifier.fillMaxWidth()) { Text("تحديث المواد") }
+                        Button(onClick = { Api.get("learning/courses", token) { raw ->
+                            try { learningCourses = JSONArray(raw).toString(); learningResult = "تم تحديث قائمة المواد" }
+                            catch (_: Exception) { learningResult = prettyMessage(raw) }
+                        } }, modifier = Modifier.fillMaxWidth()) { Text("تحديث المواد") }
                         if (learningResult.isNotBlank()) Text(learningResult, color = Cyan)
+                        val courseList = try { JSONArray(learningCourses) } catch (_: Exception) { JSONArray() }
+                        for (i in 0 until courseList.length()) {
+                            val course = courseList.optJSONObject(i) ?: JSONObject()
+                            Card(colors = CardDefaults.cardColors(containerColor = Panel), shape = RoundedCornerShape(14.dp)) {
+                                Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                                    Text(course.optString("name", "مادة"), fontWeight = FontWeight.Bold)
+                                    Text(course.optString("course_code"), color = Muted, fontSize = 12.sp)
+                                }
+                            }
+                        }
                         Text("المواد المرتبطة تظهر هنا بعد نجاح تسجيل الدخول.", color = Muted, fontSize = 12.sp)
                     }
                     "تفعيل كود" -> {
