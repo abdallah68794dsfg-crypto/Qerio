@@ -1,6 +1,6 @@
 import os, sqlite3, secrets, hashlib, requests
 from datetime import datetime, timedelta, timezone
-from fastapi import FastAPI, HTTPException, Depends
+from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr, Field
 import jwt
@@ -28,7 +28,10 @@ def verify_password(password, stored):
     except ValueError: return False
 def init_db():
     with db() as c:
-        c.execute("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,is_admin INTEGER NOT NULL DEFAULT 0,points INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
+        c.execute("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,is_admin INTEGER NOT NULL DEFAULT 0,points INTEGER NOT NULL DEFAULT 0,banned INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
+        columns = {row["name"] for row in c.execute("PRAGMA table_info(users)").fetchall()}
+        if "banned" not in columns:
+            c.execute("ALTER TABLE users ADD COLUMN banned INTEGER NOT NULL DEFAULT 0")
         c.execute("CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY,points INTEGER NOT NULL,max_uses INTEGER NOT NULL,used_count INTEGER NOT NULL DEFAULT 0,expires_at TEXT NOT NULL,created_by INTEGER NOT NULL,created_at TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,code TEXT NOT NULL,redeemed_at TEXT NOT NULL,UNIQUE(user_id,code))")
         c.execute("CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,device_id TEXT NOT NULL,ip TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT 'READY',course TEXT NOT NULL DEFAULT '',progress INTEGER NOT NULL DEFAULT 0,last_seen TEXT NOT NULL,kicked INTEGER NOT NULL DEFAULT 0)")
@@ -42,6 +45,8 @@ def current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
     except Exception: raise HTTPException(401,"جلسة غير صالحة")
     with db() as c: user=c.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     if not user: raise HTTPException(401,"الحساب غير موجود")
+    if user["banned"] and not user["is_admin"]:
+        raise HTTPException(403,"تم إيقاف هذا الحساب بواسطة الإدارة")
     return user
 def admin_user(user=Depends(current_user)):
     if not user["is_admin"]: raise HTTPException(403,"هذه الميزة للأدمن فقط")
@@ -106,8 +111,22 @@ def list_codes(user=Depends(admin_user)):
     return [dict(x) for x in rows]
 @app.get("/admin/users")
 def list_users(user=Depends(admin_user)):
-    with db() as c: rows=c.execute("SELECT id,email,is_admin,points,created_at FROM users ORDER BY id DESC LIMIT 200").fetchall()
+    with db() as c: rows=c.execute("SELECT id,email,is_admin,points,banned,created_at FROM users ORDER BY id DESC LIMIT 200").fetchall()
     return [dict(x) for x in rows]
+
+@app.post("/admin/users/{user_id}/ban")
+def toggle_user_ban(user_id: int, user=Depends(admin_user)):
+    if user_id == user["id"]:
+        raise HTTPException(400, "لا يمكنك حظر حسابك الحالي")
+    with db() as c:
+        target = c.execute("SELECT id,is_admin,banned FROM users WHERE id=?", (user_id,)).fetchone()
+        if not target:
+            raise HTTPException(404, "المستخدم غير موجود")
+        if target["is_admin"]:
+            raise HTTPException(403, "لا يمكن حظر حساب مدير")
+        new_state = 0 if target["banned"] else 1
+        c.execute("UPDATE users SET banned=? WHERE id=?", (new_state, user_id))
+    return {"message": "تم حظر المستخدم" if new_state else "تم فك حظر المستخدم", "banned": bool(new_state)}
 
 
 
@@ -198,7 +217,7 @@ class SessionHeartbeat(BaseModel):
     progress: int = Field(default=0, ge=0, le=100)
 
 @app.post('/sessions/heartbeat')
-def session_heartbeat(body: SessionHeartbeat, user=Depends(current_user)):
+def session_heartbeat(body: SessionHeartbeat, request: Request, user=Depends(current_user)):
     session_id = secrets.token_hex(6)
     with db() as c:
         row = c.execute(
@@ -217,7 +236,10 @@ def session_heartbeat(body: SessionHeartbeat, user=Depends(current_user)):
         else:
             c.execute(
                 "INSERT INTO sessions(session_id,user_id,device_id,ip,state,course,progress,last_seen) VALUES(?,?,?,?,?,?,?,?)",
-                (session_id, user["id"], body.device_id, "", "ACTIVE", body.course, body.progress, now()),
+                (session_id, user["id"], body.device_id,
+                 (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+                  or (request.client.host if request.client else "")),
+                 "ACTIVE", body.course, body.progress, now()),
             )
     return {"session_id": session_id, "state": "ACTIVE"}
 
