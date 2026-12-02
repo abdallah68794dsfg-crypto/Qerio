@@ -1,4 +1,8 @@
 name: Build QUREO APK
+
+concurrency:
+  group: qureo-apk-${{ github.ref }}
+  cancel-in-progress: true
 on:
   workflow_dispatch:
   push:
