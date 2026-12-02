@@ -1,4 +1,4 @@
-import os, sqlite3, secrets, hashlib
+import os, sqlite3, secrets, hashlib, requests
 from datetime import datetime, timedelta, timezone
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -9,6 +9,7 @@ DB_PATH = os.getenv("DATABASE_PATH", "qureo.db")
 JWT_SECRET = os.getenv("JWT_SECRET", "CHANGE_THIS_SECRET_BEFORE_DEPLOY")
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "").lower()
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+QUREO_SESSIONS = {}
 app = FastAPI(title="QUREO API", version="1.0.0")
 bearer = HTTPBearer(auto_error=False)
 
@@ -109,6 +110,88 @@ def list_users(user=Depends(admin_user)):
     return [dict(x) for x in rows]
 
 
+
+class LearningLinkBody(BaseModel):
+    student_id: str = Field(min_length=3, max_length=80)
+    password: str = Field(min_length=1, max_length=128)
+
+class QureoClient:
+    BASE = "https://me-tp.qureo.education/api/study"
+    LOGIN = "https://me-portal.qureo.education/oauth2/password-login"
+    USERINFO = "https://me-portal.qureo.education/oauth2/userinfo"
+
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({
+            "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36",
+            "Content-Type": "application/json",
+            "Origin": "https://me-portal.qureo.education",
+            "Referer": "https://me-portal.qureo.education/login",
+            "Accept-Language": "ar,en-US;q=0.9,en;q=0.8",
+        })
+        self.userinfo = {}
+        self.courses = []
+
+    def login(self, student_id: str, password: str):
+        response = self.session.post(
+            self.LOGIN,
+            json={"student_id": student_id, "password": password},
+            allow_redirects=False,
+            timeout=20,
+        )
+        if response.status_code not in (200, 302):
+            raise HTTPException(401, "تعذر تسجيل الدخول إلى الحساب التعليمي")
+        profile = self.session.get(self.USERINFO, timeout=20)
+        profile.raise_for_status()
+        self.userinfo = profile.json()
+        if not self.userinfo.get("id"):
+            raise HTTPException(401, "بيانات الحساب غير صحيحة أو الملف الشخصي غير متاح")
+        available = self.userinfo.get("available_courses") or []
+        self.courses = [
+            course for course in available
+            if "trial" not in str(course.get("course_code", "")).lower()
+            and "trial" not in str(course.get("content_id", "")).lower()
+        ] or available
+        return self.userinfo
+
+@app.post("/learning/link")
+def link_learning_account(body: LearningLinkBody, user=Depends(current_user)):
+    client = QureoClient()
+    client.login(body.student_id.strip(), body.password)
+    QUREO_SESSIONS[user["id"]] = client
+    profile = client.userinfo
+    return {
+        "message": "تم ربط الحساب التعليمي بنجاح",
+        "student_name": profile.get("name", ""),
+        "student_id": body.student_id,
+        "courses": [
+            {
+                "name": item.get("name") or item.get("title") or item.get("course_code") or "مادة",
+                "course_code": item.get("course_code", ""),
+                "content_id": item.get("content_id", ""),
+            } for item in client.courses
+        ],
+    }
+
+@app.get("/learning/courses")
+def learning_courses(user=Depends(current_user)):
+    client = QUREO_SESSIONS.get(user["id"])
+    if not client:
+        raise HTTPException(404, "اربط حسابك التعليمي أولاً")
+    return [
+        {
+            "name": item.get("name") or item.get("title") or item.get("course_code") or "مادة",
+            "course_code": item.get("course_code", ""),
+            "content_id": item.get("content_id", ""),
+        } for item in client.courses
+    ]
+
+@app.delete("/learning/link")
+def unlink_learning_account(user=Depends(current_user)):
+    QUREO_SESSIONS.pop(user["id"], None)
+    return {"message": "تم فك ربط الحساب التعليمي"}
+
+
 class SessionHeartbeat(BaseModel):
     device_id: str = Field(min_length=3, max_length=128)
     course: str = Field(default='—', max_length=160)
@@ -124,7 +207,7 @@ def session_heartbeat(body: SessionHeartbeat, user=Depends(current_user)):
         ).fetchone()
         if row and row["kicked"]:
             c.execute("DELETE FROM sessions WHERE session_id=?", (row["session_id"],))
-            raise HTTPException(403, "تم فصل هذه الجلسة بواسطة الإدارة. سجّل الدخول مجدداً.")
+            return {"kicked": True, "message": "تم فصل الجلسة بواسطة الإدارة"}
         if row:
             session_id = row["session_id"]
             c.execute(
