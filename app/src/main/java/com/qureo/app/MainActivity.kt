@@ -80,7 +80,7 @@ fun VoidApp() {
                 ) { response ->
                     try {
                         val obj = JSONObject(response)
-                        if (obj.optString("detail").contains("تم فصل")) {
+                        if (obj.optBoolean("kicked") || obj.optString("detail").contains("تم فصل")) {
                             prefs.edit().clear().apply()
                             token = ""
                             isAdmin = false
@@ -276,7 +276,20 @@ fun VoidApp() {
                         Text("عدد الحسابات: ${userList.length()}", color = Cyan)
                         for (i in 0 until userList.length()) {
                             val item = userList.optJSONObject(i) ?: JSONObject()
-                            Text("${item.optString("email")} • نقاط: ${item.optInt("points")}", color = Muted)
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(item.optString("email"), color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Text("نقاط: ${item.optInt("points")} • ID: ${item.optInt("id")}", color = Muted, fontSize = 12.sp)
+                                }
+                                Button(onClick = {
+                                    Api.post("admin/users/${item.optInt("id")}/ban", token, JSONObject()) {
+                                        status = prettyMessage(it)
+                                        Api.get("admin/users", token) { users = it }
+                                    }
+                                }, colors = ButtonDefaults.buttonColors(containerColor = if (item.optInt("banned") == 1) Mint else Violet)) {
+                                    Text(if (item.optInt("banned") == 1) "فك الحظر" else "حظر")
+                                }
+                            }
                         }
                     }
                 }
