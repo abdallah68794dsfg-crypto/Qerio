@@ -118,20 +118,37 @@ class SessionHeartbeat(BaseModel):
 def session_heartbeat(body: SessionHeartbeat, user=Depends(current_user)):
     session_id = secrets.token_hex(6)
     with db() as c:
-        row = c.execute('SELECT session_id,kicked FROM sessions WHERE user_id=? AND device_id=? ORDER BY last_seen DESC LIMIT 1',(user['id'],body.device_id)).fetchone()
-        if row and row['kicked']:
-            raise HTTPException(403,'تم فصل هذه الجلسة بواسطة الإدارة')
+        row = c.execute(
+            "SELECT session_id,kicked FROM sessions WHERE user_id=? AND device_id=? ORDER BY last_seen DESC LIMIT 1",
+            (user["id"], body.device_id),
+        ).fetchone()
+        if row and row["kicked"]:
+            c.execute("DELETE FROM sessions WHERE session_id=?", (row["session_id"],))
+            raise HTTPException(403, "تم فصل هذه الجلسة بواسطة الإدارة. سجّل الدخول مجدداً.")
         if row:
-            session_id = row['session_id']
-            c.execute("UPDATE sessions SET course=?,progress=?,state='ACTIVE',last_seen=?,kicked=0 WHERE session_id=?",(body.course,body.progress,now(),session_id))
+            session_id = row["session_id"]
+            c.execute(
+                "UPDATE sessions SET course=?,progress=?,state='ACTIVE',last_seen=? WHERE session_id=?",
+                (body.course, body.progress, now(), session_id),
+            )
         else:
-            c.execute("INSERT INTO sessions(session_id,user_id,device_id,ip,state,course,progress,last_seen) VALUES(?,?,?,?,?,?,?,?)",(session_id,user['id'],body.device_id,'','ACTIVE',body.course,body.progress,now()))
-    return {'session_id':session_id,'state':'ACTIVE'}
+            c.execute(
+                "INSERT INTO sessions(session_id,user_id,device_id,ip,state,course,progress,last_seen) VALUES(?,?,?,?,?,?,?,?)",
+                (session_id, user["id"], body.device_id, "", "ACTIVE", body.course, body.progress, now()),
+            )
+    return {"session_id": session_id, "state": "ACTIVE"}
 
-@app.get('/admin/sessions')
+@app.get("/admin/sessions")
 def admin_sessions(user=Depends(admin_user)):
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=75)).isoformat()
     with db() as c:
-        rows=c.execute('SELECT s.session_id,s.device_id,s.ip,s.state,s.course,s.progress,s.last_seen,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.kicked=0 ORDER BY s.last_seen DESC LIMIT 250').fetchall()
+        rows = c.execute(
+            """SELECT s.session_id,s.device_id,s.ip,s.state,s.course,s.progress,s.last_seen,u.email
+            FROM sessions s JOIN users u ON u.id=s.user_id
+            WHERE s.kicked=0 AND s.last_seen>=?
+            ORDER BY s.last_seen DESC LIMIT 250""",
+            (cutoff,),
+        ).fetchall()
     return [dict(x) for x in rows]
 
 @app.post('/admin/sessions/{session_id}/kick')
