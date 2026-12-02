@@ -30,6 +30,7 @@ def init_db():
         c.execute("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY AUTOINCREMENT,email TEXT UNIQUE NOT NULL,password_hash TEXT NOT NULL,is_admin INTEGER NOT NULL DEFAULT 0,points INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY,points INTEGER NOT NULL,max_uses INTEGER NOT NULL,used_count INTEGER NOT NULL DEFAULT 0,expires_at TEXT NOT NULL,created_by INTEGER NOT NULL,created_at TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,code TEXT NOT NULL,redeemed_at TEXT NOT NULL,UNIQUE(user_id,code))")
+        c.execute("CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,device_id TEXT NOT NULL,ip TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT 'READY',course TEXT NOT NULL DEFAULT '',progress INTEGER NOT NULL DEFAULT 0,last_seen TEXT NOT NULL,kicked INTEGER NOT NULL DEFAULT 0)")
         if ADMIN_EMAIL and ADMIN_PASSWORD and not c.execute("SELECT id FROM users WHERE email=?", (ADMIN_EMAIL,)).fetchone():
             c.execute("INSERT INTO users(email,password_hash,is_admin,created_at) VALUES(?,?,1,?)", (ADMIN_EMAIL,hash_password(ADMIN_PASSWORD),now()))
 def token_for(user):
@@ -106,3 +107,36 @@ def list_codes(user=Depends(admin_user)):
 def list_users(user=Depends(admin_user)):
     with db() as c: rows=c.execute("SELECT id,email,is_admin,points,created_at FROM users ORDER BY id DESC LIMIT 200").fetchall()
     return [dict(x) for x in rows]
+
+
+class SessionHeartbeat(BaseModel):
+    device_id: str = Field(min_length=3, max_length=128)
+    course: str = Field(default='—', max_length=160)
+    progress: int = Field(default=0, ge=0, le=100)
+
+@app.post('/sessions/heartbeat')
+def session_heartbeat(body: SessionHeartbeat, user=Depends(current_user)):
+    session_id = secrets.token_hex(6)
+    with db() as c:
+        row = c.execute('SELECT session_id,kicked FROM sessions WHERE user_id=? AND device_id=? ORDER BY last_seen DESC LIMIT 1',(user['id'],body.device_id)).fetchone()
+        if row and row['kicked']:
+            raise HTTPException(403,'تم فصل هذه الجلسة بواسطة الإدارة')
+        if row:
+            session_id = row['session_id']
+            c.execute("UPDATE sessions SET course=?,progress=?,state='ACTIVE',last_seen=?,kicked=0 WHERE session_id=?",(body.course,body.progress,now(),session_id))
+        else:
+            c.execute("INSERT INTO sessions(session_id,user_id,device_id,ip,state,course,progress,last_seen) VALUES(?,?,?,?,?,?,?,?)",(session_id,user['id'],body.device_id,'','ACTIVE',body.course,body.progress,now()))
+    return {'session_id':session_id,'state':'ACTIVE'}
+
+@app.get('/admin/sessions')
+def admin_sessions(user=Depends(admin_user)):
+    with db() as c:
+        rows=c.execute('SELECT s.session_id,s.device_id,s.ip,s.state,s.course,s.progress,s.last_seen,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.kicked=0 ORDER BY s.last_seen DESC LIMIT 250').fetchall()
+    return [dict(x) for x in rows]
+
+@app.post('/admin/sessions/{session_id}/kick')
+def kick_session(session_id: str, user=Depends(admin_user)):
+    with db() as c:
+        cur=c.execute("UPDATE sessions SET kicked=1,state='KICKED' WHERE session_id=?",(session_id,))
+        if cur.rowcount == 0: raise HTTPException(404,'الجلسة غير موجودة')
+    return {'message':'تم إرسال أمر فصل الجلسة','session_id':session_id}
