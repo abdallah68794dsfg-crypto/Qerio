@@ -1,10 +1,12 @@
 services:
   - type: web
-    name: qureo-api
+    name: void-api
     runtime: python
+    plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
     envVars:
       - key: JWT_SECRET
         generateValue: true
@@ -13,8 +15,4 @@ services:
       - key: ADMIN_PASSWORD
         sync: false
       - key: DATABASE_PATH
-        value: /var/data/qureo.db
-    disk:
-      name: qureo-data
-      mountPath: /var/data
-      sizeGB: 1
+        value: /tmp/void.db
