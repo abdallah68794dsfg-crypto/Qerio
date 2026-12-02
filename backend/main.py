@@ -35,8 +35,12 @@ def init_db():
         c.execute("CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY,points INTEGER NOT NULL,max_uses INTEGER NOT NULL,used_count INTEGER NOT NULL DEFAULT 0,expires_at TEXT NOT NULL,created_by INTEGER NOT NULL,created_at TEXT NOT NULL)")
         c.execute("CREATE TABLE IF NOT EXISTS redemptions(id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,code TEXT NOT NULL,redeemed_at TEXT NOT NULL,UNIQUE(user_id,code))")
         c.execute("CREATE TABLE IF NOT EXISTS sessions(session_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL,device_id TEXT NOT NULL,ip TEXT NOT NULL DEFAULT '',state TEXT NOT NULL DEFAULT 'READY',course TEXT NOT NULL DEFAULT '',progress INTEGER NOT NULL DEFAULT 0,last_seen TEXT NOT NULL,kicked INTEGER NOT NULL DEFAULT 0)")
-        if ADMIN_EMAIL and ADMIN_PASSWORD and not c.execute("SELECT id FROM users WHERE email=?", (ADMIN_EMAIL,)).fetchone():
-            c.execute("INSERT INTO users(email,password_hash,is_admin,created_at) VALUES(?,?,1,?)", (ADMIN_EMAIL,hash_password(ADMIN_PASSWORD),now()))
+        if ADMIN_EMAIL and ADMIN_PASSWORD:
+            admin = c.execute("SELECT id FROM users WHERE email=?", (ADMIN_EMAIL,)).fetchone()
+            if not admin:
+                c.execute("INSERT INTO users(email,password_hash,is_admin,created_at) VALUES(?,?,1,?)", (ADMIN_EMAIL,hash_password(ADMIN_PASSWORD),now()))
+            else:
+                c.execute("UPDATE users SET is_admin=1 WHERE email=?", (ADMIN_EMAIL,))
 def token_for(user):
     return jwt.encode({"sub":str(user["id"]),"exp":datetime.now(timezone.utc)+timedelta(days=7)},JWT_SECRET,algorithm="HS256")
 def current_user(credentials: HTTPAuthorizationCredentials = Depends(bearer)):
@@ -82,6 +86,7 @@ def register(body:RegisterBody):
 def login(body:LoginBody):
     with db() as c: user=c.execute("SELECT * FROM users WHERE email=?",(body.email.lower(),)).fetchone()
     if not user or not verify_password(body.password,user["password_hash"]): raise HTTPException(401,"بيانات الدخول غير صحيحة")
+    if user["banned"] and not user["is_admin"]: raise HTTPException(403,"تم إيقاف هذا الحساب بواسطة الإدارة")
     return {"access_token":token_for(user),"token_type":"bearer","is_admin":bool(user["is_admin"]),"email":user["email"],"points":user["points"]}
 @app.get("/me")
 def me(user=Depends(current_user)): return {"email":user["email"],"is_admin":bool(user["is_admin"]),"points":user["points"]}
